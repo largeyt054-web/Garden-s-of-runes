@@ -9,12 +9,14 @@ const TREES := [Vector2(70, 91), Vector2(102, 70), Vector2(134, 89), Vector2(197
 	Vector2(377, 67), Vector2(403, 55), Vector2(620, 79), Vector2(664, 100),
 	Vector2(81, 345), Vector2(118, 357), Vector2(169, 396), Vector2(458, 366),
 	Vector2(496, 390), Vector2(592, 343), Vector2(664, 350)]
+const STONES := [Vector2(296, 240), Vector2(398, 200), Vector2(452, 185), Vector2(312, 277), Vector2(246, 165)]
 const GREENS := [Color("#538656"), Color("#5d935b"), Color("#60965c"),
 	Color("#65985d"), Color("#568951"), Color("#4a7c50")]
 const BLADES := [Color("#88ab62"), Color("#719e56"), Color("#9bbb6d"), Color("#669251")]
 const FLOWERS := [Color("#f5d992"), Color("#efad9a"), Color("#c8b3e1"), Color("#e8e4ae")]
 
 var grass: ShaderMaterial
+var foreground_grass: ShaderMaterial
 var dust := Node2D.new()
 var clock := 0.0
 var particles: Array[Vector4] = []
@@ -24,7 +26,16 @@ var step_distance := 0.0
 
 func _ready() -> void:
 	wakes.resize(8)
-	add_child(_grass_layer())
+	var background := _grass_layer()
+	add_child(background)
+	var foreground := MultiMeshInstance2D.new()
+	foreground.multimesh = background.multimesh
+	foreground.texture = background.texture
+	foreground_grass = grass.duplicate()
+	foreground_grass.set_shader_parameter("foreground", true)
+	foreground.material = foreground_grass
+	foreground.z_index = 10
+	add_child(foreground)
 	dust.z_index = 11
 	add_child(dust)
 	dust.draw.connect(_draw_dust)
@@ -89,7 +100,7 @@ func _draw() -> void:
 				draw_rect(Rect2(at + Vector2(-1, 0), Vector2(3, 1)), color)
 				draw_rect(Rect2(at + Vector2(0, -1), Vector2(1, 3)), color)
 				draw_rect(Rect2(at, Vector2.ONE), Color("#e6b461"))
-	for at in [Vector2(296, 240), Vector2(398, 200), Vector2(452, 185), Vector2(312, 277), Vector2(246, 165)]:
+	for at in STONES:
 		_draw_stone(at)
 
 func _draw_pool(rng: RandomNumberGenerator) -> void:
@@ -173,7 +184,20 @@ func _grass_layer() -> MultiMeshInstance2D:
 			var at := Vector2(x + rng.randi_range(-3, 3), y + rng.randi_range(-2, 2))
 			var d := absf(at.y - path_y(at.x))
 			var density := 0.55 + sin(at.y * 0.098 + cos(at.x * 0.071) * 2.0) * 0.26
-			if water_distance(at) < 1.05 or d < 13.0 or rng.randf() > density:
+			# Leave room for the whole tuft and its animated sway.
+			if water_distance(at) < 1.20 or d < 27.0 or rng.randf() > density:
+				continue
+			var blocked := false
+			for tree in TREES:
+				if Rect2(tree + Vector2(-32, -49), Vector2(64, 69)).has_point(at):
+					blocked = true
+					break
+			if not blocked:
+				for stone in STONES:
+					if Rect2(stone + Vector2(-17, -19), Vector2(34, 39)).has_point(at):
+						blocked = true
+						break
+			if blocked:
 				continue
 			var height := rng.randf_range(0.54, 1.15)
 			var width := rng.randf_range(0.65, 1.06)
@@ -194,9 +218,10 @@ func _grass_layer() -> MultiMeshInstance2D:
 	return layer
 
 func react(at: Vector2, heading: Vector2, distance: float, intensity: float) -> bool:
-	grass.set_shader_parameter("feet", to_global(at))
-	grass.set_shader_parameter("direction", heading)
-	grass.set_shader_parameter("stride", intensity)
+	for material in [grass, foreground_grass]:
+		material.set_shader_parameter("feet", to_global(at))
+		material.set_shader_parameter("direction", heading)
+		material.set_shader_parameter("stride", intensity)
 	step_distance += distance
 	if step_distance < 6.0:
 		return false
@@ -216,6 +241,7 @@ func _process(delta: float) -> void:
 	for i in range(wakes.size()):
 		wakes[i].z = maxf(0.0, wakes[i].z - delta * 1.5)
 	grass.set_shader_parameter("wakes", wakes)
+	foreground_grass.set_shader_parameter("wakes", wakes)
 	for i in range(particles.size() - 1, -1, -1):
 		particles[i].w -= delta
 		if particles[i].w <= 0.0:
