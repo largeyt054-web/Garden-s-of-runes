@@ -395,7 +395,10 @@ func _physics_process(delta: float) -> void:
 	if stepped:
 		footstep_count += 1
 		if audio_enabled and footstep_count % 3 == 1:
-			sound.step(absf(player.position.y - meadow.path_y(player.position.x)) > 15.0)
+			if meadow.plot.contains(player.position):
+				sound.soil_step()
+			else:
+				sound.step(absf(player.position.y - meadow.path_y(player.position.x)) > 15.0)
 
 	var margin := get_viewport().get_visible_rect().size / (camera.zoom * 2.0)
 	var max_point := Meadow.SIZE - margin

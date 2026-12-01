@@ -1,5 +1,6 @@
 extends Node2D
 
+const GardenPlot := preload("res://scripts/garden_plot.gd")
 const GRASS_SHADER := preload("res://shaders/grass.gdshader")
 const SIZE := Vector2(704, 432)
 const SPAWN := Vector2(350, 217)
@@ -15,6 +16,7 @@ const GREENS := [Color("#538656"), Color("#5d935b"), Color("#60965c"),
 const BLADES := [Color("#88ab62"), Color("#719e56"), Color("#9bbb6d"), Color("#669251")]
 const FLOWERS := [Color("#f5d992"), Color("#efad9a"), Color("#c8b3e1"), Color("#e8e4ae")]
 
+var plot := GardenPlot.new()
 var grass: ShaderMaterial
 var foreground_grass: ShaderMaterial
 var dust := Node2D.new()
@@ -26,6 +28,8 @@ var step_distance := 0.0
 
 func _ready() -> void:
 	wakes.resize(8)
+	plot.z_index = 1
+	add_child(plot)
 	var background := _grass_layer()
 	add_child(background)
 	var foreground := MultiMeshInstance2D.new()
@@ -92,7 +96,7 @@ func _draw() -> void:
 		_draw_tree(tree, rng)
 	for i in range(128):
 		var center := Vector2(rng.randi_range(9, 693), rng.randi_range(20, 415))
-		if absf(center.y - path_y(center.x)) > 21.0 and water_distance(center) > 1.11:
+		if absf(center.y - path_y(center.x)) > 21.0 and water_distance(center) > 1.11 and not GardenPlot.BOUNDS.grow(9).has_point(center):
 			var color: Color = FLOWERS[i % FLOWERS.size()]
 			for j in range(1 + i % 4):
 				var at := center + Vector2(rng.randi_range(-6, 6), rng.randi_range(-4, 5))
@@ -185,7 +189,7 @@ func _grass_layer() -> MultiMeshInstance2D:
 			var d := absf(at.y - path_y(at.x))
 			var density := 0.55 + sin(at.y * 0.098 + cos(at.x * 0.071) * 2.0) * 0.26
 			# Leave room for the whole tuft and its animated sway.
-			if water_distance(at) < 1.20 or d < 27.0 or rng.randf() > density:
+			if water_distance(at) < 1.20 or d < 27.0 or GardenPlot.BOUNDS.grow(12).has_point(at) or rng.randf() > density:
 				continue
 			var blocked := false
 			for tree in TREES:
@@ -218,6 +222,7 @@ func _grass_layer() -> MultiMeshInstance2D:
 	return layer
 
 func react(at: Vector2, heading: Vector2, distance: float, intensity: float) -> bool:
+	plot.react(at, heading, distance)
 	for material in [grass, foreground_grass]:
 		material.set_shader_parameter("feet", to_global(at))
 		material.set_shader_parameter("direction", heading)
@@ -229,7 +234,7 @@ func react(at: Vector2, heading: Vector2, distance: float, intensity: float) -> 
 	var point := to_global(at)
 	wakes[wake_index] = Vector3(point.x, point.y, 1.0)
 	wake_index = (wake_index + 1) % wakes.size()
-	if absf(at.y - path_y(at.x)) > 15.0:
+	if absf(at.y - path_y(at.x)) > 15.0 and not GardenPlot.BOUNDS.has_point(at):
 		for i in range(3):
 			var side := heading.orthogonal() * randf_range(-4.0, 4.0)
 			var p := at + side - heading * randf_range(0.0, 3.0)

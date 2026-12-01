@@ -3,9 +3,11 @@ extends AudioStreamPlayer
 var rustle: AudioStreamWAV
 var gravel: AudioStreamWAV
 var tap: AudioStreamWAV
+var soil: AudioStreamWAV
 
 func _ready() -> void:
 	max_polyphony = 2
+	soil = _sample(0.12, 0.84, 85.0)
 	rustle = _sample(0.13, 0.73, 110.0)
 	gravel = _sample(0.075, 0.54, 190.0)
 	tap = _sample(0.09, 0.08, 620.0)
@@ -43,3 +45,9 @@ func _sample(duration: float, noise_mix: float, tone: float) -> AudioStreamWAV:
 	wav.mix_rate = RATE
 	wav.data = data
 	return wav
+
+func soil_step() -> void:
+	stream = soil
+	volume_db = -18.0
+	pitch_scale = randf_range(0.82, 1.08)
+	play()
