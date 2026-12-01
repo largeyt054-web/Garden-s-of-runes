@@ -19,6 +19,9 @@ func apply(tool: int, target: Vector2, on_soil: bool, on_tree: bool) -> void:
 		if patches.size() > 48:
 			patches.pop_front()
 
+func scatter_leaves(at: Vector2) -> void:
+	bursts.append({"tool": 3, "at": at - Vector2(0, 23), "age": 0.0, "material": true})
+
 func _process(delta: float) -> void:
 	for i in range(bursts.size() - 1, -1, -1):
 		bursts[i].age += delta
@@ -52,5 +55,9 @@ func _draw() -> void:
 				color = Color("#d5aa70") if burst.material else Color("#f0e2b2")
 			elif burst.tool == 2:
 				color = Color("#b7895e") if burst.material else Color("#e1cc93")
+			elif burst.tool == 3:
+				color = Color("#99b86c") if i % 2 == 0 else Color("#609355")
+				offset *= 2.5
+				offset.y += age * 29.0
 			color.a = fade
 			draw_rect(Rect2((burst.at + offset).round(), Vector2(1, 3) if burst.tool == 0 else Vector2(2, 1)), color)

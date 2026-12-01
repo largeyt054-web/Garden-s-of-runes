@@ -3,6 +3,8 @@ extends Node
 const Meadow := preload("res://scripts/meadow.gd")
 const Gardener := preload("res://scripts/gardener.gd")
 const SaveSlot := preload("res://scripts/save_slot.gd")
+const Items := preload("res://scripts/items.gd")
+const Fishing := preload("res://scripts/fishing.gd")
 const Sound := preload("res://scripts/sound.gd")
 const INK := Color("#272f2b")
 const MUTED := Color("#566454")
@@ -13,7 +15,7 @@ const MOSS := Color("#416450")
 const JOY_HOME := Vector2(59, 66)
 const JOY_RADIUS := 39.0
 
-enum Screen { CREATOR, TITLE, FIELD, PAUSED }
+enum Screen { CREATOR, TITLE, FIELD, PAUSED, BAG }
 
 var world: Node2D
 var meadow: Node2D
@@ -42,6 +44,12 @@ var save_tick := 0.0
 var footstep_count := 0
 var tool_buttons: Array[Button] = []
 var action_button: Button
+var bag_button: Button
+var notice: Label
+var notice_time := 0.0
+var inventory := {}
+var save_pending := false
+var fishing := Fishing.new()
 var tool_effects := preload("res://scripts/tool_effects.gd").new()
 
 func _ready() -> void:
@@ -56,6 +64,8 @@ func _ready() -> void:
 	player.position = Meadow.SPAWN
 	world.add_child(player)
 	world.add_child(tool_effects)
+	fishing.z_index = 12
+	world.add_child(fishing)
 	player.tool.impact.connect(_tool_impact)
 	camera = Camera2D.new()
 	camera.zoom = Vector2(2.0, 2.0)
@@ -74,6 +84,8 @@ func _ready() -> void:
 	add_child(sound)
 	_build_theme()
 	slot = SaveSlot.load_slot()
+	inventory = slot.get("inventory", {})
+	meadow.restore_harvests(slot.get("trees", []), slot.get("grass", []))
 	_show_title() if not slot.is_empty() else _show_creator(false)
 
 func _build_theme() -> void:
@@ -281,7 +293,7 @@ func _commit_profile() -> void:
 		error_label.text = "Enter a name to start your save."
 		return
 	var position: Vector2 = slot.position if editing else Meadow.SPAWN
-	if SaveSlot.write(draft, position) != OK:
+	if SaveSlot.write(draft, position, _meadow_state()) != OK:
 		error_label.text = "Couldn’t save. Tap to try again."
 		return
 	slot = {"profile": draft.duplicate(), "position": position}
@@ -322,7 +334,19 @@ func _show_field() -> void:
 	var pause_button := _button(ui, "Ⅱ", Rect2(0, 0, 52, 40), _pause, true)
 	_pin(pause_button, Control.PRESET_TOP_RIGHT, Rect2(-68, 14, 52, 40))
 	pause_button.tooltip_text = "Pause"
+	pause_button.focus_mode = Control.FOCUS_NONE
+	bag_button = _button(ui, "Bag", Rect2(0, 0, 72, 40), _show_bag, true)
+	bag_button.name = "Inventory"
+	bag_button.focus_mode = Control.FOCUS_NONE
+	_pin(bag_button, Control.PRESET_TOP_RIGHT, Rect2(-148, 14, 72, 40))
+	notice = _label(ui, "", Vector2.ZERO, 420, 16, LIGHT)
+	notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	notice.add_theme_color_override("font_shadow_color", DARK)
+	notice.add_theme_constant_override("shadow_offset_y", 2)
+	_pin(notice, Control.PRESET_CENTER_TOP, Rect2(-210, 22, 420, 28))
+	notice_time = 0.0
 	_build_tools()
+	_update_action()
 	if not OS.has_feature("mobile"):
 		var hint := _label(ui, "WASD move  ·  Space use", Vector2.ZERO, 210, 14, LIGHT)
 		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -333,7 +357,8 @@ func _show_field() -> void:
 func _save_position() -> Error:
 	if not has_started or slot.is_empty():
 		return OK
-	var error := SaveSlot.write(slot.profile, player.position)
+	var error := SaveSlot.write(slot.profile, player.position, _meadow_state())
+	save_pending = error != OK
 	if error == OK:
 		slot.position = player.position
 	return error
@@ -343,6 +368,7 @@ func _pause() -> void:
 		return
 	var save_error := _save_position()
 	screen = Screen.PAUSED
+	_cancel_fishing()
 	_clear_stick()
 	movement = Vector2.ZERO
 	player.walking = false
@@ -385,8 +411,19 @@ func _physics_process(delta: float) -> void:
 	if screen != Screen.FIELD:
 		return
 	var input := _move_vector()
+	if fishing.phase != Fishing.Phase.IDLE and input.length_squared() > 0.05:
+		_cancel_fishing()
+	var previous_phase := fishing.phase
+	fishing.advance(delta)
+	if previous_phase == Fishing.Phase.BITE and fishing.phase == Fishing.Phase.IDLE:
+		_cancel_fishing()
+		_notify("The fish got away")
+	if notice_time > 0.0:
+		notice_time -= delta
+		if notice_time <= 0.0:
+			notice.text = ""
 	var target := input * 72.0
-	if player.tool.active:
+	if player.tool.active or fishing.phase != Fishing.Phase.IDLE:
 		target = Vector2.ZERO
 		movement = Vector2.ZERO
 	movement = movement.move_toward(target, (610.0 if input.length() > 0.0 else 680.0) * delta)
@@ -400,8 +437,9 @@ func _physics_process(delta: float) -> void:
 	var traveled: Vector2 = player.position - before
 	var heading := traveled.normalized()
 	player.walking = traveled.length_squared() > 0.025
-	if player.walking:
-		player.facing = Vector2(signf(heading.x), 0) if absf(heading.x) > absf(heading.y) else Vector2(0, signf(heading.y))
+	if target.length_squared() > 1.0:
+		player.facing = Vector2(signf(input.x), 0) if absf(input.x) > absf(input.y) else Vector2(0, signf(input.y))
+	_update_action()
 	var stepped: bool = meadow.react(player.position, heading, traveled.length(), clampf(traveled.length() * 1.5, 0, 1))
 	if stepped:
 		footstep_count += 1
@@ -418,7 +456,7 @@ func _physics_process(delta: float) -> void:
 	save_tick += delta
 	if save_tick >= 4.0:
 		save_tick = 0.0
-		if slot.position != player.position:
+		if save_pending or slot.position != player.position:
 			_save_position()
 
 func _clear_stick() -> void:
@@ -440,19 +478,30 @@ func _input(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_cancel") and not event.is_echo():
 		if screen == Screen.FIELD:
 			_pause()
-		elif screen == Screen.PAUSED:
+		elif screen == Screen.PAUSED or screen == Screen.BAG:
 			_show_field()
 		elif screen == Screen.CREATOR and editing:
 			_show_title()
+		return
+	if screen == Screen.BAG and event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_I:
+		_show_field()
+		get_viewport().set_input_as_handled()
 		return
 	if screen != Screen.FIELD:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.physical_keycode == KEY_SPACE:
 			_use_tool()
+		elif event.physical_keycode == KEY_I:
+			_show_bag()
+			get_viewport().set_input_as_handled()
+			return
 		elif event.physical_keycode >= KEY_1 and event.physical_keycode <= KEY_3:
 			_select_tool(event.physical_keycode - KEY_1)
 	if event is InputEventScreenTouch:
+		if event.pressed and _touch_field_button(event.position):
+			get_viewport().set_input_as_handled()
+			return
 		if event.pressed and touch_id < 0 and _inside_stick(event.position):
 			touch_id = event.index
 			stick_origin = event.position.clamp(Vector2(JOY_RADIUS + 4, ui.size.y * 0.53), ui.size - Vector2(44, 44))
@@ -486,7 +535,7 @@ func _draw_overlay() -> void:
 			]), PackedColorArray([left_dark, right_clear, right_clear, left_dark]))
 			overlay.draw_line(Vector2(33, 169), Vector2(125, 169), Color("#c0ae70"))
 			overlay.draw_rect(Rect2(130, 167, 4, 4), Color("#dfbc70"))
-		Screen.PAUSED:
+		Screen.PAUSED, Screen.BAG:
 			overlay.draw_rect(bounds, Color(0.08, 0.15, 0.11, 0.58))
 		Screen.FIELD:
 			var center := stick_origin if touch_id >= 0 or mouse_held else Vector2(JOY_HOME.x, bounds.size.y - JOY_HOME.y)
@@ -502,7 +551,7 @@ func _notification(what: int) -> void:
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		if screen == Screen.FIELD:
 			_pause()
-		elif screen == Screen.PAUSED:
+		elif screen == Screen.PAUSED or screen == Screen.BAG:
 			_show_field()
 		elif screen == Screen.CREATOR and editing:
 			_show_title()
@@ -530,6 +579,7 @@ func _build_tools() -> void:
 func _select_tool(index: int) -> void:
 	if screen != Screen.FIELD or player.tool.active:
 		return
+	_cancel_fishing()
 	player.tool.selected = index
 	_show_field()
 
@@ -538,20 +588,127 @@ func _use_tool() -> void:
 		return
 	player.walking = false
 	movement = Vector2.ZERO
-	player.tool.use(player.facing)
+	match fishing.phase:
+		Fishing.Phase.BITE:
+			_reel_fish()
+		Fishing.Phase.IDLE:
+			var spot: Vector2 = meadow.fishing_target(player.position, player.facing)
+			if spot.is_finite():
+				fishing.cast(player.position, player.facing, spot)
+				player.tool.hide()
+				_clear_stick()
+				_update_action()
+			else:
+				player.tool.use(player.facing)
 
 func _tool_impact(tool: int) -> void:
 	var target: Vector2 = player.position + player.tool.heading * 13.0
 	var on_tree := false
+	var felled := false
+	var rewards := {}
 	if tool == 1:
-		for tree in Meadow.TREES:
-			if target.distance_to(tree) < 20.0:
-				target = tree
-				on_tree = true
-				break
+		var tree: int = meadow.chop_tree(player.position, player.tool.heading)
+		if tree >= 0:
+			target = Meadow.TREES[tree]
+			on_tree = true
+			felled = meadow.tree_hits[tree] == 3
+			save_pending = true
+			if felled:
+				rewards = {"apple": 2, "log": 3, "sap": 1}
 	var on_soil: bool = meadow.plot.contains(target)
 	if on_soil:
 		target = target.clamp(meadow.plot.SOIL.position + Vector2(5, 3), meadow.plot.SOIL.end - Vector2(5, 3))
+	elif tool == 2:
+		var cut: Vector2 = meadow.clear_grass(player.position, player.tool.heading)
+		if cut.is_finite():
+			target = cut
+			rewards = {"base_seeds": 1, "grass_essence": 1}
 	tool_effects.apply(tool, target, on_soil, on_tree)
+	if felled:
+		tool_effects.scatter_leaves(target)
+	if not rewards.is_empty():
+		_collect(rewards)
+	elif save_pending:
+		_save_position()
 	if audio_enabled:
 		sound.soil_step() if tool == 2 else sound.click()
+
+func _meadow_state() -> Dictionary:
+	return {"inventory": inventory, "trees": meadow.tree_hits, "grass": meadow.cleared_grass.keys()}
+
+func _collect(rewards: Dictionary) -> void:
+	var labels := PackedStringArray()
+	for key in rewards:
+		var amount: int = rewards[key]
+		inventory[key] = int(inventory.get(key, 0)) + amount
+		labels.append("+%d %s" % [amount, Items.LABELS[key]])
+	var result := _save_position()
+	_notify("   ·   ".join(labels) if result == OK else "Collected. Saving will retry.")
+
+func _notify(message: String) -> void:
+	notice.text = message
+	notice_time = 3.2
+
+func _update_action() -> void:
+	match fishing.phase:
+		Fishing.Phase.BITE:
+			action_button.text = "Reel in!"
+		Fishing.Phase.CASTING, Fishing.Phase.WAITING:
+			action_button.text = "Wait…"
+		Fishing.Phase.IDLE:
+			var spot: Vector2 = meadow.fishing_target(player.position, player.facing)
+			action_button.text = "Fish" if spot.is_finite() else ["Water", "Chop", "Dig"][player.tool.selected]
+
+func _cancel_fishing() -> void:
+	fishing.cancel()
+	player.tool.show()
+
+func _reel_fish() -> void:
+	var roll := randf()
+	var fish: String = Items.FISH[0] if roll < 0.50 else Items.FISH[1] if roll < 0.85 else Items.FISH[2]
+	var splash := fishing.target
+	_cancel_fishing()
+	tool_effects.apply(0, splash, false, false)
+	_collect({fish: 1})
+	_update_action()
+
+func _touch_field_button(at: Vector2) -> bool:
+	for button in tool_buttons + [action_button, bag_button]:
+		if button.get_global_rect().has_point(at):
+			button.pressed.emit()
+			return true
+	return false
+
+func _show_bag() -> void:
+	if screen != Screen.FIELD:
+		return
+	_cancel_fishing()
+	_clear_stick()
+	movement = Vector2.ZERO
+	player.walking = false
+	player.tool.set_process(false)
+	screen = Screen.BAG
+	_reset_ui()
+	var panel := _right_panel(462, 340)
+	_pin(panel, Control.PRESET_CENTER, Rect2(-231, -170, 462, 340))
+	_label(panel, "Inventory", Vector2(19, 17), 310, 26, INK)
+	var close := _button(panel, "Close", Rect2(369, 17, 74, 42), _show_field, true)
+	close.focus_mode = Control.FOCUS_NONE
+	for i in range(Items.LABELS.size()):
+		var key: String = Items.LABELS.keys()[i]
+		var at := Vector2(19 + (i % 2) * 216, 72 + floori(i / 2.0) * 57)
+		var count: int = inventory.get(key, 0)
+		var card := Panel.new()
+		card.position = at
+		card.size = Vector2(207, 48)
+		card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.add_theme_stylebox_override("panel", _box(Color("#e8dcb9"), Color("#c7b98e"), 1, 5))
+		panel.add_child(card)
+		var icon := Control.new()
+		icon.position = Vector2(8, 17)
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.add_child(icon)
+		icon.draw.connect(Items.draw_icon.bind(icon, key))
+		_label(card, Items.LABELS[key], Vector2(30, 12), 127, 15, INK)
+		var amount := _label(card, str(count), Vector2(153, 12), 45, 15, MUTED if count == 0 else INK)
+		amount.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT

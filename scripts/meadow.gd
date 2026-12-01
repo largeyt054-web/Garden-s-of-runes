@@ -17,6 +17,11 @@ const BLADES := [Color("#88ab62"), Color("#719e56"), Color("#9bbb6d"), Color("#6
 const FLOWERS := [Color("#f5d992"), Color("#efad9a"), Color("#c8b3e1"), Color("#e8e4ae")]
 
 var plot := GardenPlot.new()
+var tree_hits: Array[int] = []
+var cleared_grass := {}
+var grass_ids: Array[Vector2i] = []
+var grass_positions := PackedVector2Array()
+var grass_mesh: MultiMesh
 var grass: ShaderMaterial
 var foreground_grass: ShaderMaterial
 var dust := Node2D.new()
@@ -28,6 +33,7 @@ var step_distance := 0.0
 
 func _ready() -> void:
 	wakes.resize(8)
+	tree_hits.resize(TREES.size())
 	plot.z_index = 1
 	add_child(plot)
 	var background := _grass_layer()
@@ -56,8 +62,8 @@ func can_walk(at: Vector2) -> bool:
 		return false
 	if water_distance(at) < 1.04:
 		return false
-	for tree in TREES:
-		if at.distance_squared_to(tree) < 73.0:
+	for i in range(TREES.size()):
+		if tree_hits[i] < 3 and at.distance_squared_to(TREES[i]) < 73.0:
 			return false
 	return true
 
@@ -92,8 +98,14 @@ func _draw() -> void:
 			draw_rect(Rect2(at, Vector2(rng.randi_range(1, 4), 1)), color)
 
 	_draw_pool(rng)
-	for tree in TREES:
-		_draw_tree(tree, rng)
+	for i in range(TREES.size()):
+		var tree: Vector2 = TREES[i]
+		var tree_rng := RandomNumberGenerator.new()
+		tree_rng.seed = 2250 + i
+		if tree_hits[i] < 3:
+			_draw_tree(tree, tree_rng)
+		else:
+			_draw_stump(tree)
 	for i in range(128):
 		var center := Vector2(rng.randi_range(9, 693), rng.randi_range(20, 415))
 		if absf(center.y - path_y(center.x)) > 21.0 and water_distance(center) > 1.11 and not GardenPlot.BOUNDS.grow(9).has_point(center):
@@ -205,8 +217,8 @@ func _grass_layer() -> MultiMeshInstance2D:
 				continue
 			var height := rng.randf_range(0.54, 1.15)
 			var width := rng.randf_range(0.65, 1.06)
-			if d < 24.0:
-				height *= 1.22
+			grass_ids.append(Vector2i(x, y))
+			grass_positions.append(at)
 			transforms.append(Transform2D(Vector2(width, 0), Vector2(0, height), at))
 			colors.append(BLADES[rng.randi_range(0, BLADES.size() - 1)])
 
@@ -218,6 +230,7 @@ func _grass_layer() -> MultiMeshInstance2D:
 	for i in range(transforms.size()):
 		multimesh.set_instance_transform_2d(i, transforms[i])
 		multimesh.set_instance_color(i, colors[i])
+	grass_mesh = multimesh
 	layer.multimesh = multimesh
 	return layer
 
@@ -265,3 +278,74 @@ func _draw_dust() -> void:
 			32 + fposmod(i * 31.7, 365.0) + sin(clock * 1.14 + phase) * 8.0).round()
 		var alpha := (sin(clock * 1.8 + phase) + 1.0) * 0.27
 		dust.draw_rect(Rect2(at, Vector2(2, 1)), Color(0.98, 0.92, 0.65, alpha))
+
+func _draw_stump(at: Vector2) -> void:
+	draw_rect(Rect2(at + Vector2(-7, -1), Vector2(14, 4)), Color("#45714d"))
+	draw_rect(Rect2(at + Vector2(-5, -5), Vector2(10, 7)), Color("#694b35"))
+	draw_rect(Rect2(at + Vector2(-4, -6), Vector2(8, 4)), Color("#c59862"))
+	draw_rect(Rect2(at + Vector2(-3, -5), Vector2(5, 2)), Color("#936a48"))
+	draw_rect(Rect2(at + Vector2(-2, -5), Vector2(3, 1)), Color("#e1b478"))
+
+func restore_harvests(trees: Array, grass_cells: Array) -> void:
+	for i in range(mini(trees.size(), TREES.size())):
+		if trees[i] is int:
+			tree_hits[i] = clampi(trees[i], 0, 3)
+	for cell in grass_cells:
+		if cell is Vector2i:
+			cleared_grass[cell] = true
+	for i in range(grass_ids.size()):
+		if cleared_grass.has(grass_ids[i]):
+			_hide_grass(i)
+	queue_redraw()
+
+func chop_tree(at: Vector2, facing: Vector2) -> int:
+	var chosen := -1
+	var closest := 21.0
+	for i in range(TREES.size()):
+		var offset: Vector2 = TREES[i] - at
+		var distance := offset.length()
+		if tree_hits[i] < 3 and offset.dot(facing) >= 3.0 and distance < closest:
+			chosen = i
+			closest = distance
+	if chosen >= 0:
+		tree_hits[chosen] += 1
+		if tree_hits[chosen] == 3:
+			queue_redraw()
+	return chosen
+
+func clear_grass(at: Vector2, facing: Vector2) -> Vector2:
+	var target := at + facing * 13.0
+	var nearest := -1
+	var distance := 64.0
+	for i in range(grass_ids.size()):
+		if cleared_grass.has(grass_ids[i]):
+			continue
+		var origin := grass_positions[i]
+		var distance_squared := origin.distance_squared_to(target)
+		if (origin - at).dot(facing) > 2.0 and distance_squared < distance:
+			distance = distance_squared
+			nearest = i
+	if nearest < 0:
+		return Vector2.INF
+	var center := grass_positions[nearest]
+	for i in range(grass_ids.size()):
+		if cleared_grass.has(grass_ids[i]):
+			continue
+		if grass_positions[i].distance_squared_to(center) <= 36.0:
+			cleared_grass[grass_ids[i]] = true
+			_hide_grass(i)
+	return center
+
+func _hide_grass(index: int) -> void:
+	# Both draw layers share this mesh. Collapse the tuft in both passes.
+	var origin := grass_positions[index]
+	grass_mesh.set_instance_transform_2d(index, Transform2D(Vector2.ZERO, Vector2.ZERO, origin))
+
+func fishing_target(at: Vector2, facing: Vector2) -> Vector2:
+	if water_distance(at) > 1.55:
+		return Vector2.INF
+	for distance in range(18, 37, 3):
+		var spot := at + facing * distance
+		if water_distance(spot) <= 0.84:
+			return spot
+	return Vector2.INF
