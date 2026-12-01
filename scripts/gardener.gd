@@ -19,10 +19,19 @@ var frame := 0
 var last_frame := -1
 var last_facing := Vector2.ZERO
 var was_walking := false
+var tool := preload("res://scripts/hand_tool.gd").new()
 var flip := false
 var body_y := 0
 
+func _ready() -> void:
+	add_child(tool)
+	tool.visible = not stage_preview
+
 func _process(delta: float) -> void:
+	tool.owner_facing = facing
+	if tool.active:
+		walking = false
+		queue_redraw()
 	clock += delta
 	if stage_preview:
 		var cycle := fmod(clock, 14.0)
@@ -194,5 +203,9 @@ func _draw() -> void:
 			pixel(5, -23, 2, 4, hair_dark)
 			pixel(-4, -29, 2, 1, hair_light)
 			pixel(1, -30, 2, 1, hair_light)
+	if tool.active:
+		var hand_y := -18 if tool.elapsed < 0.25 and tool.selected != 0 else -12
+		pixel(3, hand_y, 3, 4, coat)
+		pixel(4, hand_y + 3, 2, 2, skin)
 	body_y = 0
 	flip = false

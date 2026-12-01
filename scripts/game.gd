@@ -40,6 +40,9 @@ var has_started := false
 var audio_enabled := true
 var save_tick := 0.0
 var footstep_count := 0
+var tool_buttons: Array[Button] = []
+var action_button: Button
+var tool_effects := preload("res://scripts/tool_effects.gd").new()
 
 func _ready() -> void:
 	get_tree().auto_accept_quit = false
@@ -52,6 +55,8 @@ func _ready() -> void:
 	player.z_index = 9
 	player.position = Meadow.SPAWN
 	world.add_child(player)
+	world.add_child(tool_effects)
+	player.tool.impact.connect(_tool_impact)
 	camera = Camera2D.new()
 	camera.zoom = Vector2(2.0, 2.0)
 	camera.position = Meadow.SPAWN + Vector2(40, -8)
@@ -304,6 +309,7 @@ func _start_field() -> void:
 
 func _show_field() -> void:
 	screen = Screen.FIELD
+	player.tool.set_process(true)
 	save_tick = 0.0
 	_reset_ui()
 	var badge := Panel.new()
@@ -316,10 +322,11 @@ func _show_field() -> void:
 	var pause_button := _button(ui, "Ⅱ", Rect2(0, 0, 52, 40), _pause, true)
 	_pin(pause_button, Control.PRESET_TOP_RIGHT, Rect2(-68, 14, 52, 40))
 	pause_button.tooltip_text = "Pause"
+	_build_tools()
 	if not OS.has_feature("mobile"):
-		var hint := _label(ui, "WASD / arrows to move", Vector2.ZERO, 210, 14, LIGHT)
+		var hint := _label(ui, "WASD move  ·  Space use", Vector2.ZERO, 210, 14, LIGHT)
 		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		_pin(hint, Control.PRESET_BOTTOM_RIGHT, Rect2(-226, -36, 210, 22))
+		_pin(hint, Control.PRESET_BOTTOM_RIGHT, Rect2(-250, -140, 230, 22))
 		hint.add_theme_color_override("font_shadow_color", DARK)
 		hint.add_theme_constant_override("shadow_offset_y", 1)
 
@@ -339,6 +346,7 @@ func _pause() -> void:
 	_clear_stick()
 	movement = Vector2.ZERO
 	player.walking = false
+	player.tool.set_process(false)
 	_reset_ui()
 	var panel := _right_panel(305, 265)
 	_pin(panel, Control.PRESET_CENTER, Rect2(-152.5, -132.5, 305, 265))
@@ -378,6 +386,9 @@ func _physics_process(delta: float) -> void:
 		return
 	var input := _move_vector()
 	var target := input * 72.0
+	if player.tool.active:
+		target = Vector2.ZERO
+		movement = Vector2.ZERO
 	movement = movement.move_toward(target, (610.0 if input.length() > 0.0 else 680.0) * delta)
 	var before := player.position
 	var next := before + Vector2(movement.x * delta, 0)
@@ -436,6 +447,11 @@ func _input(event: InputEvent) -> void:
 		return
 	if screen != Screen.FIELD:
 		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.physical_keycode == KEY_SPACE:
+			_use_tool()
+		elif event.physical_keycode >= KEY_1 and event.physical_keycode <= KEY_3:
+			_select_tool(event.physical_keycode - KEY_1)
 	if event is InputEventScreenTouch:
 		if event.pressed and touch_id < 0 and _inside_stick(event.position):
 			touch_id = event.index
@@ -494,3 +510,48 @@ func _notification(what: int) -> void:
 		if has_started:
 			_save_position()
 		get_tree().quit()
+
+func _build_tools() -> void:
+	tool_buttons.clear()
+	for i in range(3):
+		var button := _button(ui, ["Can", "Axe", "Hoe"][i], Rect2(0, 0, 68, 51),
+			_select_tool.bind(i), player.tool.selected == i)
+		button.name = "Tool%d" % i
+		button.tooltip_text = player.tool.NAMES[i]
+		button.focus_mode = Control.FOCUS_NONE
+		_pin(button, Control.PRESET_CENTER_BOTTOM, Rect2(-108 + i * 74, -68, 68, 51))
+		tool_buttons.append(button)
+	action_button = _button(ui, ["Water", "Chop", "Dig"][player.tool.selected],
+		Rect2(0, 0, 96, 80), _use_tool, true)
+	action_button.name = "UseTool"
+	action_button.focus_mode = Control.FOCUS_NONE
+	_pin(action_button, Control.PRESET_BOTTOM_RIGHT, Rect2(-116, -104, 96, 80))
+
+func _select_tool(index: int) -> void:
+	if screen != Screen.FIELD or player.tool.active:
+		return
+	player.tool.selected = index
+	_show_field()
+
+func _use_tool() -> void:
+	if screen != Screen.FIELD or player.tool.active:
+		return
+	player.walking = false
+	movement = Vector2.ZERO
+	player.tool.use(player.facing)
+
+func _tool_impact(tool: int) -> void:
+	var target: Vector2 = player.position + player.tool.heading * 13.0
+	var on_tree := false
+	if tool == 1:
+		for tree in Meadow.TREES:
+			if target.distance_to(tree) < 20.0:
+				target = tree
+				on_tree = true
+				break
+	var on_soil: bool = meadow.plot.contains(target)
+	if on_soil:
+		target = target.clamp(meadow.plot.SOIL.position + Vector2(5, 3), meadow.plot.SOIL.end - Vector2(5, 3))
+	tool_effects.apply(tool, target, on_soil, on_tree)
+	if audio_enabled:
+		sound.soil_step() if tool == 2 else sound.click()

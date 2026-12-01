@@ -69,6 +69,7 @@ jobs:
         run: |
           godot --headless --editor --import
           XDG_DATA_HOME="$(mktemp -d)" godot --headless --script res://tests/smoke.gd
+          XDG_DATA_HOME="$(mktemp -d)" godot --headless --script res://tests/tool_use.gd
 
       - name: Export and verify signed APK
         run: |
